@@ -1,7 +1,9 @@
 ollama
-streamlit
+streamlit>=1.36
 pandas
 python-dotenv
 google-api-python-client
 google-auth-httplib2
 google-auth-oauthlib
+# Tiny timezone database; Windows has none built in (needed for non-default branch timezones)
+tzdata; platform_system == "Windows"

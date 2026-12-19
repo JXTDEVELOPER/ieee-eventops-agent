@@ -1,9 +1,14 @@
+# secrets — never commit
 .env
 credentials.json
 token.json
-__pycache__/
-.venv/
-venv/
+# per-machine config & generated output
+branch_profile.json
+outputs/*
+!outputs/.gitkeep
 outputs/*.md
 outputs/*.ics
 outputs/*.json
+__pycache__/
+.venv/
+venv/

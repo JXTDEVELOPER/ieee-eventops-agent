@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -17,7 +18,13 @@ from typing import Any, Callable
 from dotenv import load_dotenv
 from ollama import Client, ResponseError
 
-from tools.workspace_tools import TOOLS_REGISTRY
+from tools.workspace_tools import (
+    TOOLS_REGISTRY,
+    host_label,
+    reset_branch_profile,
+    sanitize_branch_profile,
+    set_branch_profile,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 load_dotenv(PROJECT_ROOT / ".env", override=False)
@@ -48,6 +55,27 @@ Workflow B — Post-Event Intelligence & Reporting:
 
 Keep your final answer crisp and structured, listing all key metrics, generated files/links, and pending email approvals.
 """
+
+
+def _build_branch_context(profile: dict[str, str], demo_mode: bool) -> str:
+    """Render the Branch Profile + today's date as a grounding block for the model.
+
+    Small local models do not know today's date or who they work for, so these
+    facts are injected explicitly (and enforced again inside the tools).
+    """
+    now = datetime.now()
+    return (
+        "\n\nBranch Profile (authoritative — use these exact values, never invent others):\n"
+        f"- Student Branch: {profile['branch_name']}\n"
+        f"- Chapter/Society: {profile['society']}\n"
+        f"- ExCom Coordinator: {profile['coordinator']}\n"
+        f"- Timezone: {profile['timezone']}\n"
+        f"- Use host_chapter=\"{host_label(profile)}\" in every tool call that takes it.\n"
+        f"- Today is {now.strftime('%A, %Y-%m-%d')}; resolve relative dates such as "
+        "\"next Tuesday\" from this date and pass them to tools as YYYY-MM-DD.\n"
+        f"- Workspace mode: {'Demo/Sandbox' if demo_mode else 'Live Google Workspace'}.\n"
+        "- Write emails in the voice of the ExCom Coordinator for this branch."
+    )
 
 
 def _now_iso() -> str:
@@ -120,10 +148,11 @@ def _extract_artifacts_from_result(
 def _build_initial_messages(
     user_prompt: str,
     chat_history: list[Any] | None,
+    extra_system_context: str = "",
 ) -> list[dict[str, Any]]:
     """Construct the initial Ollama messages list with system prompt and history."""
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": IEEE_SYSTEM_INSTRUCTION}
+        {"role": "system", "content": IEEE_SYSTEM_INSTRUCTION + extra_system_context}
     ]
 
     if chat_history:
@@ -238,6 +267,7 @@ class IEEEEventOpsAgent:
         chat_history: list[Any] | None = None,
         demo_mode: bool = True,
         on_step: Callable[[dict[str, Any]], None] | None = None,
+        branch_profile: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Execute the manual multi-turn tool-calling loop for a user request.
 
@@ -247,6 +277,8 @@ class IEEEEventOpsAgent:
             demo_mode: Whether workspace tools run in Demo Mode (True) or Live
                 Google Workspace OAuth Mode (False).
             on_step: Optional callback invoked with each trace step dict in real time.
+            branch_profile: Optional ``{branch_name, society, coordinator, timezone}``
+                injected into the model context and enforced inside the tools.
 
         Returns:
             Dictionary containing ``final_response``, ``trace``, ``artifacts``,
@@ -259,11 +291,15 @@ class IEEEEventOpsAgent:
         pending_approvals: list[dict[str, Any]] = []
         step_counter = 0
 
+        pending_llm_ms = 0.0  # model latency not yet attributed to an emitted step
+
         def emit_step(
             step_type: str,
             tool_name: str | None = None,
             args: dict[str, Any] | None = None,
             result: Any = None,
+            duration_ms: float | None = None,
+            note: str | None = None,
         ) -> dict[str, Any]:
             nonlocal step_counter
             step_counter += 1
@@ -274,14 +310,23 @@ class IEEEEventOpsAgent:
                 "args": args,
                 "result": result,
                 "timestamp": _now_iso(),
+                "duration_ms": round(duration_ms, 1) if duration_ms is not None else None,
             }
+            if note:
+                entry["note"] = note
             trace.append(entry)
             if step_callback is not None:
                 step_callback(entry)
             return entry
 
-        messages = _build_initial_messages(user_prompt, chat_history)
+        profile = sanitize_branch_profile(branch_profile)
+        messages = _build_initial_messages(
+            user_prompt,
+            chat_history,
+            extra_system_context=_build_branch_context(profile, demo_mode),
+        )
         tools_list = list(TOOLS_REGISTRY.values())
+        profile_token = set_branch_profile(profile)
 
         prev_demo_env = os.environ.get("DEMO_MODE")
         os.environ["DEMO_MODE"] = "true" if demo_mode else "false"
@@ -290,8 +335,23 @@ class IEEEEventOpsAgent:
         empty_retries = 0
 
         try:
+            emit_step(
+                step_type="context",
+                args={
+                    "branch_name": profile["branch_name"],
+                    "society": profile["society"],
+                    "coordinator": profile["coordinator"],
+                    "timezone": profile["timezone"],
+                    "mode": "DEMO" if demo_mode else "LIVE",
+                    "model": self.model,
+                },
+                result="Branch Profile injected into agent context",
+                duration_ms=0,
+            )
             for _turn in range(self.max_steps):
+                _t0 = time.perf_counter()
                 response = self._chat(messages=messages, tools=tools_list)
+                pending_llm_ms += (time.perf_counter() - _t0) * 1000.0
                 msg = response.message
 
                 tool_calls = list(getattr(msg, "tool_calls", None) or [])
@@ -340,21 +400,29 @@ class IEEEEventOpsAgent:
                         tool_name=None,
                         args={"model": self.model},
                         result=final_response,
+                        duration_ms=pending_llm_ms,
                     )
+                    pending_llm_ms = 0.0
                     break
 
                 messages.append(msg)
+                plan_note = (getattr(msg, "content", None) or "").strip()[:400] or None
 
-                for tc in tool_calls:
+                for tc_index, tc in enumerate(tool_calls):
                     fn_name = tc.function.name
                     tool_args = _parse_tool_arguments(tc.function.arguments)
 
+                    # Model "planning" latency is attributed to the first call of a turn.
                     emit_step(
                         step_type="tool_call",
                         tool_name=fn_name,
                         args=tool_args,
                         result=None,
+                        duration_ms=pending_llm_ms if tc_index == 0 else 0.0,
+                        note=plan_note if tc_index == 0 else None,
                     )
+                    pending_llm_ms = 0.0
+                    _tool_t0 = time.perf_counter()
 
                     tool_fn = TOOLS_REGISTRY.get(fn_name)
                     if tool_fn is None:
@@ -377,6 +445,7 @@ class IEEEEventOpsAgent:
                         tool_name=fn_name,
                         args=tool_args,
                         result=tool_result,
+                        duration_ms=(time.perf_counter() - _tool_t0) * 1000.0,
                     )
 
                     artifacts.extend(
@@ -387,6 +456,17 @@ class IEEEEventOpsAgent:
                         and tool_result.get("status") == "PENDING_HUMAN_APPROVAL"
                     ):
                         pending_approvals.append(tool_result)
+                        emit_step(
+                            step_type="approval_gate",
+                            tool_name=fn_name,
+                            args={
+                                "draft_id": tool_result.get("draft_id"),
+                                "recipient_group": tool_result.get("recipient_group"),
+                                "subject": tool_result.get("subject"),
+                            },
+                            result={"status": "AWAITING_HUMAN_APPROVAL", "auto_sent": False},
+                            duration_ms=0,
+                        )
 
                     messages.append(
                         {
@@ -405,7 +485,9 @@ class IEEEEventOpsAgent:
                         ),
                     }
                 )
+                _t0 = time.perf_counter()
                 summary_resp = self._chat(messages=messages, tools=None)
+                pending_llm_ms += (time.perf_counter() - _t0) * 1000.0
                 final_response = (
                     getattr(summary_resp.message, "content", None) or ""
                 ).strip()
@@ -414,6 +496,7 @@ class IEEEEventOpsAgent:
                     tool_name=None,
                     args={"model": self.model, "note": "max_steps_reached"},
                     result=final_response,
+                    duration_ms=pending_llm_ms,
                 )
 
         except ResponseError as exc:
@@ -455,6 +538,7 @@ class IEEEEventOpsAgent:
                 result=err_msg,
             )
         finally:
+            reset_branch_profile(profile_token)
             if prev_demo_env is None:
                 os.environ.pop("DEMO_MODE", None)
             else:
@@ -478,7 +562,8 @@ if __name__ == "__main__":
     def _print_step(step: dict[str, Any]) -> None:
         print(
             f"[Step {step['step_number']}] {step['type'].upper()} "
-            f"| tool={step['tool_name']} | time={step['timestamp']}"
+            f"| tool={step['tool_name']} | time={step['timestamp']} "
+            f"| {step.get('duration_ms')} ms"
         )
         if step["type"] == "tool_call":
             print("  args:", json.dumps(step["args"], indent=2))

@@ -1,101 +1,87 @@
 # ⚡ IEEE EventOps Agent
 
-**100% Local, Privacy-First Autonomous Operations Agent for IEEE Student Branches & Technical Chapters — Built for *Agentic AI for IEEE* (IEEE CS Kerala Chapter · IEEE YESS 2026, Track 1: Event Intelligence).**
+**An autonomous, 100%-local AI agent that runs the paperwork of an IEEE Student Branch event — from calendar to vTools report — with a human approving every email.**
+Track 1 · Event Intelligence — Agentic AI for IEEE
+
+![local](https://img.shields.io/badge/LLM-100%25%20local%20(Ollama%20qwen3.5%3A4b)-00629B) ![no keys](https://img.shields.io/badge/cloud%20API%20keys-none-success) ![mode](https://img.shields.io/badge/runs%20offline-Demo%20Mode-informational)
 
 ---
 
-## 🎯 The IEEE Problem
+## What it does
 
-Student Branch officers and chapter volunteers spend hours context-switching across disconnected tools for every single workshop or technical talk:
-- Checking **Google Calendar** manually for ExCom or chapter schedule conflicts
-- Spinning up **Google Meet** links and **Google Forms** with IEEE Member ID & Society fields
-- Exporting **Sheets/CSV** feedback after the event to tally **IEEE vs. Non-IEEE** attendance ratios
-- Writing **IEEE vTools Event Reports** from scratch and drafting follow-up / thank-you emails in **Gmail**
+| Mission | The agent autonomously… |
+|---|---|
+| 🚀 **Pre-event** | checks calendar conflicts → picks a free slot when blocked → creates the Calendar + Meet invite → builds the IEEE registration form → drafts the announcement email |
+| 📊 **Post-event** | analyzes the feedback CSV → computes IEEE-member vs guest metrics → writes a copy-paste-ready **IEEE vTools** report → drafts the thank-you email |
 
----
-
-## 🤖 Agentic Solution & Privacy Advantage
-
-**IEEE EventOps Agent** replaces that manual busywork with an autonomous multi-step tool-calling agent (not a static chatbot) that plans, executes, and verifies end-to-end event workflows:
-
-- **Pre-Event Autonomy:** Checks calendar availability first (`check_calendar_conflicts`), automatically resolves conflicts using the suggested free slot (e.g., avoiding weekday `18:00` ExCom Sync collisions), creates the Calendar + Meet invite (`create_ieee_calendar_meet_event`), builds an IEEE-ready registration form (`create_ieee_registration_form`), and drafts the outreach email.
-- **Post-Event Intelligence:** Analyzes feedback CSVs with `pandas` (`analyze_event_feedback`) to compute exact IEEE vs. Non-IEEE ratios, chapter breakdowns, and average ratings, synthesizes takeaways and recommendations, and writes a copy-paste-ready **IEEE vTools Event Report** (`generate_vtools_event_report`).
-- **Human-in-the-Loop Safety Gate:** `draft_ieee_email` always creates drafts in `PENDING_HUMAN_APPROVAL` status—the agent **never auto-sends emails** without explicit officer sign-off in the Mission Control UI.
-- **100% Local & Privacy-First (`Ollama` + `qwen3.5:4b`):** Runs completely offline on local hardware via Ollama. Student Branches incur **zero LLM API costs**, and sensitive attendee PII (IEEE Member IDs, emails, feedback comments) **never leaves the branch's machine**.
-
----
-
-## 🏗️ Architecture
+## The agentic workflow (real tool-calling, not a script)
 
 ```mermaid
 flowchart LR
-    U["IEEE Officer / User"] --> UI["Streamlit Mission Control (app.py)"]
-    UI --> AG["Local Ollama Agent Loop (agent.py · qwen3.5:4b)"]
-    AG --> WT["Workspace Tools (tools/workspace_tools.py)"]
-    WT --> CAL["Calendar & Meet (.ics / Google Calendar)"]
-    WT --> FRM["IEEE Registration Form (.json / Google Forms)"]
-    WT --> REP["IEEE vTools Report (.md / Google Docs)"]
-    WT --> HITL["Email Draft Gate (PENDING_HUMAN_APPROVAL)"]
-    HITL -->|"Officer Approves or Discards"| UI
+  A[Mission / chat prompt] --> B[🧠 Plan with local qwen3.5:4b]
+  B --> C[🔧 Tool call]
+  C --> D[⚙️ Tool result]
+  D -->|re-plan on result: conflict? error? more work?| B
+  D --> E{Email draft?}
+  E -->|yes| F[🛡️ HUMAN GATE: edit + approve]
+  F --> G[✅ Sent / simulated]
+  B -->|all tools done| H[📄 Final summary]
 ```
 
----
+* **Closed loop:** the model sees each tool result and decides the next step (e.g. resolves a detected calendar conflict by itself).
+* **6 typed tools:** `check_calendar_conflicts` · `create_ieee_calendar_meet_event` · `create_ieee_registration_form` · `analyze_event_feedback` · `generate_vtools_event_report` · `draft_ieee_email`.
+* **Self-recovery:** empty replies are nudged, tool errors are fed back to the model, bad argument types (`"90"` vs `90`) are coerced.
+* **Deterministic guardrails around a small model:** the Branch Profile is injected into the prompt *and* enforced inside the tools, so even a wrong host name from the LLM can't reach an invite.
+* **Execution Timeline in the UI** shows every step with timings: `PLAN → TOOL CALL` · `TOOL RESULT` · `HUMAN-IN-THE-LOOP GATE`.
 
-## 🛠️ Tech Stack & Credits
+## 🔒 Privacy advantage
 
-- **Local LLM & Agent SDK:** [Ollama](https://ollama.com/) (`qwen3.5:4b`) via the official `ollama` Python SDK
-- **Frontend Mission Control:** [Streamlit](https://streamlit.io/) (`app.py`) with live `st.status` tool-trace streaming
-- **Data & Analytics:** `pandas` for deterministic IEEE vTools metrics computation
-- **Workspace Integrations:** `google-api-python-client`, `google-auth-oauthlib`, `google-auth-httplib2` (with full local **Demo / Sandbox Mode** fallback)
-- **Built for:** *Agentic AI for IEEE* Hackathon — **IEEE Computer Society Kerala Chapter (IEEE YESS 2026)**
+* All inference runs on **your machine** through Ollama. Attendee names, emails, ratings and comments are **never sent to a cloud AI**.
+* No API keys, no external database, no telemetry.
+* **Demo Mode** is fully offline. **Live Mode** only talks to *your own* Google Workspace (Calendar, Forms, Docs, Gmail drafts) via OAuth.
+* The agent **cannot send email**: it only creates drafts. A person must click *Approve & Send*.
 
----
+## 🚀 3-step adoption guide for any IEEE unit
 
-## 🚀 Quickstart Setup
+1. **Install** — `ollama pull qwen3.5:4b`, then `pip install -r requirements.txt`
+2. **Set your Branch Profile** — in the sidebar enter *Branch name · Chapter/Society · ExCom coordinator · timezone* (click **Save as default**), or edit `.env`. Every invite, form, report and email is generated for *your* unit — no code edits.
+3. **Run** — `streamlit run app.py` and press **Mission 1** or **Mission 2**. Upload your own Google-Forms feedback CSV (only an `Is_IEEE_Member` column is required). Add `credentials.json` + switch to *Live* when you want real Google resources.
 
-### 1. Install Ollama & Pull `qwen3.5:4b`
-Download and start [Ollama](https://ollama.com/download), then pull the local model:
+## Quick start
+
 ```bash
-ollama pull qwen3.5:4b
-```
-
-### 2. Clone, Create Virtual Environment & Install Dependencies
-```bash
-git clone https://github.com/JXTDEVELOPER/ieee-eventops-agent.git
-cd ieee-eventops-agent
+git clone <this-repo> && cd IEEE-EVENTOPS-AGENT
 python -m venv .venv
-```
-
-**Windows (PowerShell):**
-```powershell
-.\.venv\Scripts\Activate.ps1
+.venv\Scripts\activate          # Windows   (macOS/Linux: source .venv/bin/activate)
 pip install -r requirements.txt
-Copy-Item .env.example .env
-```
-
-**macOS / Linux:**
-```bash
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-```
-
-### 3. Launch Streamlit Mission Control
-```bash
+ollama pull qwen3.5:4b          # make sure the Ollama app/service is running
+copy .env.example .env          # optional (macOS/Linux: cp)
 streamlit run app.py
 ```
-On Windows without activating the venv:
-```powershell
-.\.venv\Scripts\streamlit.exe run app.py
+
+## 2-minute demo script
+
+1. Sidebar → **Branch Profile**: type any branch name → watch it appear in the header.
+2. Click **🚀 Mission 1** → timeline shows the conflict detected, auto-resolved, invite/form/email created, then the **amber human gate**.
+3. In the **Human-in-the-Loop** card, edit the subject/body → **Approve & Send** → audit trail saved (`human_edited`, `approved_by`).
+4. Click **📊 Mission 2** → the **IEEE Metrics Snapshot** fills in live (members vs guests, ratings, chapters) → open the vTools report and `.ics` / form artifacts.
+
+## Live Google Workspace mode (optional)
+
+Create an OAuth *Desktop* client in Google Cloud (enable Calendar, Forms, Docs, Gmail APIs), save it as `credentials.json` in the project root, choose **Live Google Workspace Mode**. The first run opens a browser for consent (`token.json` is created locally). Both files are git-ignored.
+
+## Project layout
+
+```
+app.py                  Streamlit Mission Control (metrics, timeline, approvals, branch profile)
+agent.py                Ollama tool-calling loop (retry/continuation, timing trace, human-gate events)
+tools/workspace_tools.py  6 tools + Branch Profile + Demo/Live implementations
+data/sample_feedback.csv  Sample IEEE workshop feedback
+outputs/                Generated .ics, form schemas, vTools reports, email drafts
 ```
 
-#### Switching to Live Google Workspace Mode (Optional)
-By default, the app runs in **Demo / Sandbox Mode** (`DEMO_MODE=true`), generating real downloadable `.ics`, `.json`, and `.md` artifacts in `outputs/` with zero OAuth setup. To connect your real Google Calendar, Forms, Docs, and Gmail:
-1. Place your Google Cloud OAuth 2.0 Desktop client file as `credentials.json` in the project root.
-2. Set `DEMO_MODE=false` in `.env` (or toggle **Live Google Workspace Mode** in the Streamlit sidebar) and complete the local OAuth sign-in (`token.json` will be cached locally and excluded by `.gitignore`).
+## Troubleshooting
 
----
-
-## 📄 License
-
-Distributed under the **MIT License**. See [LICENSE](LICENSE) for details.
+* **“Ollama Offline / Model Missing”** → start Ollama, run `ollama pull qwen3.5:4b`, press *Re-check Ollama*.
+* **First request is slow** → the model loads once; it then stays warm (`keep_alive=30m`).
+* **Timezone warning on Windows** → `pip install tzdata`.
